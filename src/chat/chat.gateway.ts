@@ -1,94 +1,93 @@
-import 'reflect-metadata';
 import {
   WebSocketGateway,
+  WebSocketServer,
   SubscribeMessage,
+  OnGatewayConnection,
+  OnGatewayDisconnect,
   MessageBody,
   ConnectedSocket,
-  WebSocketServer,
-  OnGatewayConnection,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { UseGuards } from '@nestjs/common';
+import { Inject } from '@nestjs/common';
+import { ClientProxy } from '@nestjs/microservices';
 import { JwtService } from '@nestjs/jwt';
 import { ChatService } from './chat.service';
-import { SendMessageDto } from './dto/chat.dto';
 
 @WebSocketGateway({
-  cors: { origin: '*' },
+  cors: {
+    origin: '*', // Allow all connections (Postman, Frontend)
+  },
 })
-export class ChatGateway implements OnGatewayConnection {
+export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   server: Server;
 
   constructor(
-    private readonly chatService: ChatService,
     private readonly jwtService: JwtService,
+    private readonly chatService: ChatService,
+    @Inject('CHAT_SERVICE') private readonly rabbitClient: ClientProxy, 
   ) {}
 
-  // Authenticate user on connection
   async handleConnection(client: Socket) {
     try {
-      // 1. EXTRACT TOKEN (Look in 'auth' first, then 'headers')
-      let token = client.handshake.auth.token;
-      
-      // Fallback: Check Headers (Postman sends it here)
-      if (!token && client.handshake.headers.authorization) {
-         token = client.handshake.headers.authorization;
-      }
-  
-      // 2. CLEAN TOKEN (Remove "Bearer " if present)
-      if (token && token.startsWith('Bearer ')) {
-         token = token.split(' ')[1];
-      }
-  
-      // 3. VALIDATE
+      let token = client.handshake.auth.token || client.handshake.headers.authorization;
+
       if (!token) {
-         console.log('❌ Token missing. Disconnecting:', client.id);
-         client.disconnect();
-         return;
+        console.log(`[Connection] No token found for socket: ${client.id}`);
+        client.disconnect();
+        return;
       }
-  
-      const payload = this.jwtService.verify(token);
-      
-      // 4. ATTACH USER TO SOCKET
-      client.data.user = payload; 
-      console.log(`✅ User connected: ${payload.username} (${client.id})`);
-  
-    } catch (e) {
-      console.log('❌ Connection Rejected:', e.message);
+
+      if (token.startsWith('Bearer ')) {
+        token = token.split(' ')[1];
+      }
+
+      const payload = this.jwtService.verify(token, {
+        secret: process.env.JWT_SECRET, 
+      });
+
+      client.data.user = {
+        userId: payload.sub || payload.id, 
+        username: payload.username || payload.email || 'Anonymous',
+      };
+
+      await client.join('global_room');
+      console.log(`User connected: ${client.data.user.username} (${client.data.user.userId})`);
+
+    } catch (error) {
+      console.error(`Connection Rejected: ${error.message}`);
       client.disconnect();
     }
   }
 
-  @SubscribeMessage('sendMessage')
-  async handleMessage(
-    @ConnectedSocket() client: Socket,
-    @MessageBody() data: SendMessageDto,
-  ) {
-    const senderId = client.data.user.sub;
-    
-    const message = await this.chatService.saveMessage(senderId, data);
-
-    await this.chatService.emitNotification(message);
-
-    this.server.to(data.receiverId).emit('newMessage', message);
-    
-    return message;
+  handleDisconnect(client: Socket) {
+    console.log(`Client disconnected: ${client.id}`);
   }
 
-  @SubscribeMessage('readMessage')
-  async handleReadMessage(
+  @SubscribeMessage('sendMessage')
+  async handleMessage(
+    @MessageBody() data: { content: string }, 
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { senderId: string },
   ) {
-    const receiverId = client.data.user.sub;
+    const user = client.data.user;
+    if (!user) return;
 
-    await this.chatService.markAsRead(receiverId, data.senderId);
+    // Broadcast to Socket.IO
+    const messagePayload = {
+      id: Date.now().toString(), 
+      sender: user.username,     
+      senderId: user.userId,     
+      content: data.content,
+      timestamp: new Date().toISOString(),
+    };
 
-    this.server.to(data.senderId).emit('messagesRead', {
-      readBy: receiverId,
+    this.server.to('global_room').emit('receiveMessage', messagePayload);
+
+    //Send to RabbitMQ
+    this.rabbitClient.emit('message_created', {
+      senderId: user.userId,
+      content: data.content,
+      receiverId: 'global_room',
     });
-
-    return { status: 'success' };
   }
 }

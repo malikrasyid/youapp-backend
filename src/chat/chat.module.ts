@@ -23,11 +23,11 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
     }),
     ClientsModule.register([
       {
-        name: 'NOTIFICATION_SERVICE',
+        name: 'CHAT_SERVICE',
         transport: Transport.RMQ,
         options: {
           urls: [process.env.RABBITMQ_URL || 'amqp://guest:guest@rabbitmq:5672'],
-          queue: 'chat_notifications',
+          queue: 'chat_queue',
           queueOptions: { durable: false },
         },
       },

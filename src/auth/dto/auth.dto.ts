@@ -21,14 +21,17 @@ export class RegisterDto {
 }
 
 export class LoginDto {
+  @ApiProperty({ example: 'user@example.com'})
   @IsOptional()
   @IsEmail()
   email?: string;
 
+  @ApiProperty({ example: 'johndoe' })
   @IsOptional()
   @IsString()
   username?: string;
 
+  @ApiProperty({ example: 'password123' })
   @IsNotEmpty()
   password: string;
 }

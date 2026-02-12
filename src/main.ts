@@ -22,9 +22,11 @@ async function bootstrap() {
   app.connectMicroservice<MicroserviceOptions>({
     transport: Transport.RMQ,
     options: {
-      urls: [process.env.RABBITMQ_URL || 'amqp://localhost:5672'],
-      queue: 'chat_notifications',
-      queueOptions: { durable: false },
+      urls: [process.env.RABBITMQ_URL || 'amqp://guest:guest@rabbitmq:5672'],
+      queue: 'chat_queue', 
+      queueOptions: {
+        durable: false
+      },
     },
   });
 

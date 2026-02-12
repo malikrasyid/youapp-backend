@@ -1,45 +1,30 @@
-import { Controller, Post, Put, Get, Body, Query, UseGuards, Request } from '@nestjs/common';
+import { Controller, Get, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { ChatService } from './chat.service';
-import { SendMessageDto } from './dto/chat.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { EventPattern, Payload } from '@nestjs/microservices';
 
-@Controller('api')
-@UseGuards(JwtAuthGuard)
+@ApiTags('Chat')
+@Controller('chat')
 export class ChatController {
   constructor(private readonly chatService: ChatService) {}
 
-  @Post('sendMessage')
-  async sendMessage(@Request() req, @Body() sendMessageDto: SendMessageDto) {
-    const senderId = req.user.userId;
-    const message = await this.chatService.saveMessage(senderId, sendMessageDto);
+  // RabbitMQ Consumer, Listens for 'message_created' event from Gateway
+  @EventPattern('message_created')
+  async handleMessageCreated(@Payload() data: { senderId: string, content: string, receiverId: string }) {
+    console.log('🐰 RabbitMQ Consuming:', data);
     
-    // Also trigger the RabbitMQ notification here for REST-based messages
-    await this.chatService.emitNotification(message);
-    
-    return { message: 'Message sent successfully', data: message };
+    // Save to MongoDB
+    await this.chatService.saveMessage(data.senderId, {
+        content: data.content,
+        receiverId: data.receiverId
+    });
   }
 
-  @Get('viewMessages')
-  async viewMessages(@Request() req, @Query('partnerId') partnerId: string) {
-    const userId = req.user.userId;
-    const messages = await this.chatService.getMessages(userId, partnerId);
-    return { message: 'Messages fetched successfully', data: messages };
-  }
-
-  @Put('markAsRead')
-  async markAsRead(@Request() req, @Body('senderId') senderId: string) {
-    const result = await this.chatService.markAsRead(req.user.userId, senderId);
-    return { message: 'Messages marked as read', data: result };
-  }
-
-  @EventPattern('message_received')
-  async handleMessageNotification(@Payload() data: any) {
-    console.log('--- RabbitMQ NOTIFICATION ---');
-    console.log(`To User: ${data.receiverId}`);
-    console.log(`From: ${data.senderName}`);
-    console.log(`Content: ${data.text}`);
-    console.log('-----------------------------');
-    
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Get('history')
+  async getChatHistory() {
+    return await this.chatService.getGlobalMessages();
   }
 }
