@@ -12,6 +12,7 @@ import { Inject } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { JwtService } from '@nestjs/jwt';
 import { ChatService } from './chat.service';
+import { lastValueFrom } from 'rxjs';
 
 @WebSocketGateway({
   cors: {
@@ -72,7 +73,6 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const user = client.data.user;
     if (!user) return;
 
-    // Broadcast to Socket.IO
     const messagePayload = {
       id: Date.now().toString(), 
       sender: user.username,     
@@ -83,11 +83,23 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     this.server.to('global_room').emit('receiveMessage', messagePayload);
 
-    //Send to RabbitMQ
-    this.rabbitClient.emit('message_created', {
-      senderId: user.userId,
-      content: data.content,
-      receiverId: 'global_room',
-    });
+    try {
+      await this.chatService.saveMessage(user.userId, {
+        content: data.content,
+        receiverId: 'global_room', 
+      });
+
+      await lastValueFrom(
+        this.rabbitClient.emit('message_created', {
+          senderId: user.userId,
+          content: data.content,
+          receiverId: 'global_room',
+        })
+      );
+      
+      console.log(`[RabbitMQ] Message sent for user: ${user.username}`);
+    } catch (err) {
+      console.error(`[Error] Failed to process message: ${err.message}`);
+    }
   }
 }
